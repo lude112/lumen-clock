@@ -1,6 +1,6 @@
 # LUMEN · 时钟仪表
 
-一个**单文件、离线可用、纯 Canvas 绘制**的时钟仪表盘。960×640 原生画板，四场景轮播，深/浅双主题，等宽大数字逐位滚动。
+一个**单文件、离线可用、纯 Canvas 绘制**的时钟仪表盘。960×640 原生画板，四场景手动切换（默认不自动轮播），深/浅双主题，等宽大数字逐位滚动。
 
 打开 `index.html` 就是一个走得准的钟：不需要服务器、不需要联网、不需要构建（字体内嵌在文件里，约 700 KB）。
 
@@ -39,7 +39,7 @@
 | `N` 或面板「场景」 | 下一个场景（带擦除转场） |
 | `1` `2` `3` `4` | 直接跳 时钟 / 世界时 / 计时 / 日期 |
 | `L` 或面板「浅色模式」 | 深色 ⇄ 浅色 |
-| 空格 | 暂停 / 继续轮播（时钟照走） |
+| 空格 | 暂停 / 继续动画与自动推进（时钟照走） |
 | `F` | 丢掉地址里的 `now` / `freeze` 参数，回到实时 |
 
 ## URL 参数（可组合）
@@ -50,8 +50,8 @@
 | `?scene=local\|utc\|session\|date` | 从指定场景开始 |
 | `?now=21:47:09` | 把时钟钉在某一刻（支持小数秒 `.6`），便于截图对齐 |
 | `?t=3.2&freeze` | 冻结动画在第 3.2 秒（不带 `t` 时默认 3 秒） |
-| `?auto=0` | 关掉自动推进 |
-| `?scenes=local,utc,session,date` | 自定义轮播页与顺序 |
+| `?auto=1` | 开启自动轮播（默认关，场景靠手动切换） |
+| `?scenes=local,utc,session,date` | 自定义场景与顺序 |
 | `?live` | 强制跟系统时间走（地址里带着 `now` / `freeze` 也照样实时） |
 | `?noui` | 连控制面板一起藏掉（截图用） |
 
@@ -134,6 +134,6 @@ node smoke.mjs                                   # 冒烟测试，末行应为 S
 
 **LUMEN** is a single-file, offline, canvas-drawn clock instrument panel: fixed 960×640 layout rendered at 2×, four scenes (local time / UTC / session timer / date), dark & light themes, and digit-by-digit rolling readouts. Open `index.html` — no server, no network, fonts embedded.
 
-Controls: `N` next scene, `1`–`4` jump, `L` theme, `Space` pause rotation, `H` toggle control panel, `F` back to live time. URL params: `?theme=light`, `?scene=`, `?now=`, `?t=&freeze`, `?live`, `?noui`.
+Scenes switch manually only by default (`?auto=1` enables auto-rotation). Controls: `N` next scene, `1`–`4` jump, `L` theme, `Space` pause, `H` toggle control panel, `F` back to live time. URL params: `?theme=light`, `?scene=`, `?now=`, `?t=&freeze`, `?auto=1`, `?live`, `?noui`.
 
 Code is MIT. Fonts are SIL OFL 1.1. Visual language is inspired by MERIDIAN (Apache-2.0); no source code, name, logo, or brand assets were copied.

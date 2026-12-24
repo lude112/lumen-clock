@@ -48,7 +48,7 @@ node shots.mjs "scene=local&t=6&freeze" _out/x.png    # 单帧截图
 
 - `SCENES`：`{title, dur, draw:(t, now)=>…}`，四个场景
 - `ORDER`：`local / utc / session / date`，可由 `?scenes=` 改
-- `tick`：rAF 主循环；到 `dur` 自动切下一个，`AUTO` / `FORCED` 可关
+- `tick`：rAF 主循环；场景默认不自动切换（点按钮 / `N` / `1`–`4` 手动换），`?auto=1` 时才到 `dur` 自动切下一个，`FORCED` 时不自动
 - `renderInto`：先把 `P.bg` 填满再画场景
 - `wipe(p)`：抛物线擦除，下为新、上为旧，边缘描 `P.bg` 9px + 信号橙 2.2px，`TRANS_MS = 1150`
 - `go`：切场景；`?freeze` 时禁用
@@ -82,9 +82,9 @@ node shots.mjs "scene=local&t=6&freeze" _out/x.png    # 单帧截图
 3. **滚动必须逐位**：只有值真变的那一位上下滑，其余原地不动；位数或总宽变化时自动退回整组滚动。用户原话“只变要变的那个”。
 4. **不要放会抖的伪指标**：曾有 `DRIFT ms` 真测 `Date` 与 `performance` 之差，结果 0–3 乱跳像坏了，已被删除，表头改 `TIME / hh:mm:ss`、页脚改 `SEC`。任何读数级元素要么稳定、要么按固定节拍走。
 
-**世界时页必须留在轮播里**，且要自证语义：标题 `CLOCK / WORLD`、`TZ +00:00`、读数下标「本机 hh:mm 慢 N H」、页脚首格 `LOCAL`。它比本地慢 8 小时是正确行为——用户曾因此误判“钟坏了”，不要再用“删掉该页”来“修”。
+**世界时页必须留在场景列表里**，且要自证语义：标题 `CLOCK / WORLD`、`TZ +00:00`、读数下标「本机 hh:mm 慢 N H」、页脚首格 `LOCAL`。它比本地慢 8 小时是正确行为——用户曾因此误判“钟坏了”，不要再用“删掉该页”来“修”。
 
-**时间必须一直是真的**（已实现，别改坏）：`tick` 只负责轮播与转场；空格暂停只停轮播；另有 500ms `setInterval` 兜底（`lastDraw > 600ms` 就把 rAF 拉起来）、`visibilitychange` / `focus` 补帧。`?freeze` 不带 `t` 时默认停在第 3 秒（`BASE_T = 3`），否则会截到入场前的空屏。
+**时间必须一直是真的**（已实现，别改坏）：`tick` 负责转场与（`?auto=1` 时的）轮播；空格暂停只停动画与自动推进；另有 500ms `setInterval` 兜底（`lastDraw > 600ms` 就把 rAF 拉起来）、`visibilitychange` / `focus` 补帧。`?freeze` 不带 `t` 时默认停在第 3 秒（`BASE_T = 3`），否则会截到入场前的空屏。
 
 **控制面板默认隐藏**：`#ui` 由 `mousemove` / `pointerdown` / `H` 唤出，停手 2.6s 淡出，`H` 常显常隐，`Esc` 收起；用 `transform:scale(--k)`（`fitUI()` 里 `--k = stage.clientWidth / 960`）跟随画板等比缩放。批量截图加 `?noui`。
 
