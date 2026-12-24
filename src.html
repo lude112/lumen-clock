@@ -1,0 +1,970 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LUMEN · 时钟仪表</title>
+<meta name="description" content="LUMEN 时钟仪表：纯前端 Canvas 单文件时钟，四场景轮播、深/浅双主题、逐位滚动读数。">
+<meta name="color-scheme" content="dark light">
+<meta property="og:title" content="LUMEN · 时钟仪表">
+<meta property="og:description" content="单文件 Canvas 时钟仪表：本地时刻 / 世界时 / 计时 / 日期，四场景轮播，深浅双主题。">
+<meta property="og:image" content="shots/01-local-dark.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23090B0D'/%3E%3Cpath d='M6 22h20' stroke='%23E2622A' stroke-width='2.4'/%3E%3Cpath d='M10 22a6 6 0 0 1 12 0' fill='none' stroke='%23F2F1EC' stroke-width='2.4'/%3E%3Ccircle cx='16' cy='22' r='1.8' fill='%23E2622A'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:B;font-weight:400;src:url(data:font/ttf;base64,__B400__) format("truetype")}
+@font-face{font-family:B;font-weight:500;src:url(data:font/ttf;base64,__B500__) format("truetype")}
+@font-face{font-family:B;font-weight:600;src:url(data:font/ttf;base64,__B600__) format("truetype")}
+@font-face{font-family:M;font-weight:400;src:url(data:font/ttf;base64,__M400__) format("truetype")}
+@font-face{font-family:C;font-weight:500;src:url(data:font/ttf;base64,__C500__) format("truetype")}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#090B0D;color:#F5F4EF;font-family:B,sans-serif}
+html[data-theme=light],html[data-theme=light] body{background:#EFF1F5;color:#161C23}
+body{display:grid;place-items:center}
+#stage{position:relative;line-height:0}
+canvas{display:block;width:min(100vw,150vh);height:auto;aspect-ratio:3/2}
+#ui{position:absolute;right:2.1%;bottom:.9%;display:flex;gap:8px;
+  transform-origin:100% 100%;transform:scale(var(--k,1));
+  opacity:0;pointer-events:none;transition:opacity .22s ease}
+#ui.show{opacity:1;pointer-events:auto}
+#ui button{font:500 14px B,sans-serif;letter-spacing:1.4px;padding:5px 12px;border-radius:999px;
+  border:1px solid #34393D;background:rgba(9,11,13,.55);color:#A0A8AE;cursor:pointer;
+  opacity:.8;transition:opacity .2s,background .2s}
+#ui button:hover{opacity:1;background:rgba(128,128,128,.18)}
+html[data-theme=light] #ui button{background:rgba(255,255,255,.74)}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1920" height="1280" aria-label="LUMEN 时钟仪表"></canvas>
+  <div id="ui">
+    <button id="next" type="button">场景 1/4 · 时钟</button>
+    <button id="toggle" type="button">浅色模式</button>
+  </div>
+</div>
+<script>
+(()=>{
+'use strict';
+/* ------------------------------------------------------------------
+   LUMEN · 时钟仪表
+   全部自写代码 + 自绘标识；视觉与动效的取法见 README 的“设计来源与边界”。
+   画板固定 960×640（副屏原生尺寸），以 2× 内部分辨率渲染。
+
+   场景：local（本地时刻）/ utc（世界时）/ session（计时）/ date（日期）
+   四个场景共用一个导演：自动推进 + 曲线擦除转场，键位可手动跳。
+------------------------------------------------------------------- */
+const W=960,H=640,PI=Math.PI,TAU=PI*2,S=2;
+const main=document.getElementById('c');
+const mctx=main.getContext('2d');
+const btnTheme=document.getElementById('toggle');
+const btnNext=document.getElementById('next');
+const uiBox=document.getElementById('ui');
+const stage=document.getElementById('stage');
+const params=new URLSearchParams(location.search);
+const FROZEN=params.has('freeze');
+const BASE_T=params.has('t')?parseFloat(params.get('t')):3;   /* ?freeze 不带 t 时默认停在全展开的 3s，避免空屏 */
+/* ?live 强制跟系统时间走，忽略 now / freeze（地址里残留的截图参数不该把时钟钉死） */
+const LIVE_ONLY=params.has('live');
+const NOUI=params.has('noui');   /* 截图用：连控制面板一起藏掉 */
+const PINNED=()=>(!!NOW_PARAM||FROZEN)&&!LIVE_ONLY;
+
+/* 当前绘制目标：正常帧画到主画布，转场时画到缓冲 */
+let G=mctx;
+
+/* ---------- 数学 / 颜色 ---------- */
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const mix=(a,b,p)=>a+(b-a)*p;
+const smooth=(x,a=0,b=1)=>clamp((x-a)/(b-a));
+const smoother=x=>{x=clamp(x);return x*x*x*(x*(x*6-15)+10)};
+const soft=(x,a,b)=>smoother(smooth(x,a,b));
+const bell=(x,w)=>Math.exp(-(x*x)/(2*w*w));
+const deg=a=>a*PI/180;
+const pad2=n=>String(n).padStart(2,'0');
+const pad3=n=>String(n).padStart(3,'0');
+const frac=x=>x-Math.floor(x);
+const rnd=i=>frac(Math.sin(i*127.1+311.7)*43758.5453);
+
+const PALETTES={
+  dark:{bg:'#090B0D',ink:'#F5F4EF',metal:'#BAC1C4',dim:'#A0A8AE',mid:'#6C767C',
+        hair:'#34393D',ring:'#3B4349',minor:'#77828A',signal:'#FF612D',white:'#FFFFFF',
+        deep:'#1A2126',silver:'#DCD8CE'},
+  light:{bg:'#EFF1F5',ink:'#161C23',metal:'#485460',dim:'#56616D',mid:'#737F8D',
+         hair:'#BCC5CD',ring:'#B9C1CC',minor:'#7E8996',signal:'#E95420',white:'#FFFFFF',
+         deep:'#D5DCE4',silver:'#4A5560'}
+};
+let theme='dark',P=PALETTES.dark;
+
+function mixCol(a,b,p){
+  if(p<=0)return a;if(p>=1)return b;
+  const A=parseInt(a.slice(1),16),B=parseInt(b.slice(1),16);
+  const r=Math.round(mix(A>>16&255,B>>16&255,p)),g=Math.round(mix(A>>8&255,B>>8&255,p)),bl=Math.round(mix(A&255,B&255,p));
+  return '#'+((1<<24)|(r<<16)|(g<<8)|bl).toString(16).slice(1);
+}
+
+/* ---------- 基础绘制 ---------- */
+function line(x1,y1,x2,y2,col,w=2){
+  G.strokeStyle=col;G.lineWidth=w;G.lineCap='butt';
+  G.beginPath();G.moveTo(x1,y1);G.lineTo(x2,y2);G.stroke();
+}
+function dot(x,y,r,col){
+  G.fillStyle=col;G.beginPath();G.arc(x,y,Math.max(r,.1),0,TAU);G.fill();
+}
+function arc(x,y,r,a0,a1,col,w){
+  G.strokeStyle=col;G.lineWidth=w;G.lineCap='butt';
+  G.beginPath();G.arc(x,y,Math.max(r,.1),a0,a1);G.stroke();
+}
+function poly(pts,col){
+  G.fillStyle=col;G.beginPath();
+  pts.forEach((p,i)=>i?G.lineTo(p[0],p[1]):G.moveTo(p[0],p[1]));
+  G.closePath();G.fill();
+}
+/* 分组入场：整段按 alpha 淡入，转场扫过时不会和上一屏叠字 */
+function withAlpha(a,fn){
+  if(a<=.004)return;
+  G.save();G.globalAlpha*=a;fn();G.restore();
+}
+function stroke(pts,col,w){
+  G.strokeStyle=col;G.lineWidth=w;G.lineCap='butt';G.lineJoin='miter';
+  G.beginPath();
+  pts.forEach((p,i)=>i?G.lineTo(p[0],p[1]):G.moveTo(p[0],p[1]));
+  G.stroke();
+}
+/* 钟面角：0 朝上，顺时针 */
+function radial(x,y,a,r0,r1,col,w){
+  const s=Math.sin(a),c=Math.cos(a);
+  line(x+r0*s,y-r0*c,x+r1*s,y-r1*c,col,w);
+}
+function type(t,x,y,px,col,align='left',track=0,weight=500,font='B',maxW=1e9){
+  G.save();
+  G.font=weight+' '+px+'px '+font+', "Microsoft YaHei UI", sans-serif';
+  G.letterSpacing=track+'px';G.textBaseline='alphabetic';G.textAlign='left';G.fillStyle=col;
+  const w=G.measureText(t).width;
+  const fit=Math.min(1,maxW/Math.max(w,1));
+  G.translate(x,y);if(fit<1)G.scale(fit,fit);
+  const dx=align==='right'?-w+track:align==='center'?-w/2+track/2:0;
+  G.fillText(t,dx,0);
+  G.restore();
+  return w*fit;
+}
+function label(t,x,y,px,col,align='left',track=2.4){
+  return type(t,x,y,px,col,align,track,600,'B');
+}
+/* 自有标识：地平线 + 半轮日出 */
+function emblem(x,y,r,col){
+  G.save();G.strokeStyle=col;G.lineWidth=Math.max(2.3,r*.15);G.lineCap='butt';
+  const base=y+r*.4;
+  line(x-r,base,x+r,base,col,G.lineWidth);
+  G.beginPath();G.arc(x,base,r*.64,PI*1.05,PI*1.95);G.stroke();
+  dot(x,base-r*.42,r*.13,col);
+  G.restore();
+}
+
+/* ---------- 等宽数字：测一次字高，逐字符居中排布 ---------- */
+const capCache=new Map(), ascCache=new Map();
+function ascentFor(px,weight){
+  const k=weight+':'+Math.round(px*10);
+  if(ascCache.has(k))return ascCache.get(k);
+  G.save();G.font=weight+' 200px B';G.letterSpacing='0px';
+  const asc=G.measureText('8').actualBoundingBoxAscent||140;
+  G.restore();
+  const v=asc/200*px;ascCache.set(k,v);return v;
+}
+/* 表头式数字：Barlow 500 的 0-9 恰好等宽，字距收紧到痕迹相接的程度 */
+function digitFont(cap){
+  const key=Math.round(cap*10);
+  if(capCache.has(key))return capCache.get(key);
+  const asc=ascentFor(100,400);
+  const px=100*cap/Math.max(asc,1);
+  G.save();G.font='400 '+px+'px B';G.letterSpacing='0px';
+  const cw=G.measureText('0').width;
+  const dotw=G.measureText('.').width;
+  const colw=G.measureText(':').width;
+  G.restore();
+  const o={px,cw,dot:dotw,colon:colw,colonTight:cw*.26,gap:-cap*.052,bear:-cap*.055};
+  capCache.set(key,o);return o;
+}
+function digitSlots(s,cap,advF=.752){
+  const f=digitFont(cap),parts=[];
+  const adv=advF*cap;
+  let total=0;
+  for(const ch of s){
+    let w;
+    if(ch==='.')w=f.dot+f.gap*.4;
+    else if(ch===' ')w=adv*.45;
+    else if(ch===':')w=cap>=60?f.colonTight:f.colon;
+    else w=adv;
+    parts.push({ch,w});total+=w;
+  }
+  return {parts,total,f};
+}
+function digitWidth(s,cap,advF){return digitSlots(s,cap,advF).total}
+function paintChar(ch,cx,sw,baseline,cap,col,colonCol){
+  const f=digitFont(cap);
+  G.save();
+  G.font='400 '+f.px+'px B';G.letterSpacing='0px';
+  G.fillStyle=col;G.textBaseline='alphabetic';G.textAlign='left';
+  if(ch===':'&&cap>=60){
+    /* 大字号下不用字形，改画两个圆点并居中在槽位里 */
+    const mx=cx+sw/2,r=Math.max(2.2,cap*.045),col2=colonCol||col;
+    dot(mx,baseline-cap*.29,r,col2);
+    dot(mx,baseline-cap*.68,r,col2);
+  }else{
+    if(ch===':'&&colonCol)G.fillStyle=colonCol;
+    G.fillText(ch,cx,baseline);
+  }
+  G.restore();
+}
+function paintDigits(s,x,baseline,cap,col,colonCol,advF){
+  let cx=x;
+  for(const p of digitSlots(s,cap,advF).parts){
+    paintChar(p.ch,cx,p.w,baseline,cap,col,colonCol);
+    cx+=p.w;
+  }
+}
+/* 表头式滚动读数：旧值上移退出，新值自下方进入，整块裁剪在槽位里
+   逐位滚动：只有数值真的变了的那一位上下滑，其余位原地不动 */
+function rollDigits(m,x,baseline,cap,col,align,now,colonCol,advF){
+  const t=m.t0<0?1:clamp((now-m.t0)/340);
+  const e=smoother(t);
+  const cur=m.cur,prev=m.prev;
+  const wc=digitWidth(cur,cap,advF),wp=digitWidth(prev,cap,advF);
+  const x0=align==='right'?x-wc:align==='center'?x-wc/2:x;
+  const w=Math.max(wc,wp);
+  G.save();
+  G.beginPath();
+  G.rect(x0-cap*.16,baseline-cap*1.05,w+cap*.32,cap*1.12);G.clip();
+  if(prev.length!==cur.length||wp!==wc){
+    /* 位数或总宽变了，逐位对不上，退回整块滚动 */
+    if(e<1){
+      G.save();G.globalAlpha*=1-e*e;
+      const px=align==='right'?x-wp:align==='center'?x-wp/2:x;
+      paintDigits(prev,px,baseline-cap*1.02*e,cap,col,colonCol,advF);G.restore();
+      G.save();G.globalAlpha*=1-(1-e)*(1-e);
+      paintDigits(cur,x0,baseline+cap*1.02*(1-e),cap,col,colonCol,advF);G.restore();
+    }else paintDigits(cur,x0,baseline,cap,col,colonCol,advF);
+  }else if(e>=1){
+    paintDigits(cur,x0,baseline,cap,col,colonCol,advF);
+  }else{
+    const A=digitSlots(cur,cap,advF).parts,B=digitSlots(prev,cap,advF).parts;
+    const pad=Math.max(2,cap*.07);
+    let ax=x0,bx=x0;
+    for(let i=0;i<A.length;i++){
+      const a=A[i],b=B[i];
+      if(a.ch===b.ch){
+        paintChar(a.ch,ax,a.w,baseline,cap,col,colonCol);
+      }else{
+        G.save();
+        G.beginPath();
+        G.rect(Math.min(ax,bx)-pad,baseline-cap*1.06,Math.max(a.w,b.w)+pad*2,cap*1.14);G.clip();
+        G.save();G.globalAlpha*=1-e*e;
+        paintChar(b.ch,bx,b.w,baseline-cap*1.02*e,cap,col,colonCol);G.restore();
+        G.save();G.globalAlpha*=1-(1-e)*(1-e);
+        paintChar(a.ch,ax,a.w,baseline+cap*1.02*(1-e),cap,col,colonCol);G.restore();
+        G.restore();
+      }
+      ax+=a.w;bx+=b.w;
+    }
+  }
+  G.restore();
+}
+const Meters=new Map();
+function meter(key){if(!Meters.has(key))Meters.set(key,{prev:'',cur:'',t0:-1});return Meters.get(key)}
+function setMeter(m,v,now){
+  if(m.cur===v)return;
+  m.prev=m.cur===''?v:m.cur;m.cur=v;m.t0=now;
+}
+
+/* ---------- 时钟：真实时间，可用 ?now= 钉住以便截图 ---------- */
+const NOW_PARAM=params.get('now');
+const FIXED_CLOCK=new Date(2026,11,24,21,47,9,600);   /* 冻结/截图时的基准时刻 */
+let TZ_HOURS=-FIXED_CLOCK.getTimezoneOffset()/60;
+function wallClock(){
+  let d;
+  if(NOW_PARAM&&!LIVE_ONLY){
+    const p=NOW_PARAM.split(':').map(Number);
+    d=new Date(FIXED_CLOCK.getTime());
+    const sec=p[2]||0;
+    d.setHours(p[0]||0,p[1]||0,Math.floor(sec),Math.round((sec%1)*1000));
+  }else if(FROZEN&&!LIVE_ONLY){
+    d=new Date(FIXED_CLOCK.getTime());
+  }else{
+    d=new Date();
+    TZ_HOURS=-d.getTimezoneOffset()/60;
+  }
+  return d;
+}
+function clockState(){
+  const d=wallClock();
+  const h24=d.getHours(),m=d.getMinutes();
+  const sec=d.getSeconds()+d.getMilliseconds()/1000;
+  /* ISO 周数 */
+  const w=new Date(d.getFullYear(),d.getMonth(),d.getDate());
+  w.setDate(w.getDate()-((w.getDay()+6)%7)+3);
+  const week=1+Math.round((w-new Date(w.getFullYear(),0,4))/604800000);
+  return {d,h24,utcH:(h24+d.getTimezoneOffset()/60+24)%24,m,sec,week};
+}
+const WD=['SUN','MON','TUE','WED','THU','FRI','SAT'];
+const tzText=(zone)=>zone==='utc'?'+00:00':(TZ_HOURS>=0?'+':'−')+pad2(Math.floor(Math.abs(TZ_HOURS)))+':'+pad2(Math.round((Math.abs(TZ_HOURS)%1)*60));
+/* 系统的时区名（Asia/Shanghai 这类），用来确认读到的是本机时区 */
+const TZ_NAME=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch(e){return ''}})();
+/* 时间源状态标：LIVE 跟系统走，PINNED 被 ?now 钉住，FROZEN 被 ?freeze 定格 */
+function clockBadge(x,y,sec){
+  const mode=(NOW_PARAM&&!LIVE_ONLY)?'PINNED':((FROZEN&&!LIVE_ONLY)?'FROZEN':'LIVE');
+  const on=mode==='LIVE';
+  const col=on?P.signal:P.mid;
+  const r=on?2.8+0.9*Math.abs(Math.sin((sec||0)*PI)):2.8;
+  dot(x+r,y-4.6,r,col);
+  return type(mode,x+r*2+8,y,12.5,col,'left',2.3,600,'B');
+}
+
+/* ================================================================
+   场景一：飞行仪表（prox.png / 1.3.0-flight.png）
+================================================================ */
+function beatBand(secFrac){
+  const cx=W/2;
+  /* 每秒横扫一次：10 段依次点亮，像 1Hz 的心跳。
+     秒末 120ms 整带渐收回首段、下一秒再展开，避免 10 段在秒边界同时硬归零闪一下；
+     首段在边界两侧都保持点亮，k 在 f=1 与 f=0 处连续。 */
+  const f=frac(secFrac);
+  const wrap=smoother(clamp((f-.88)/.12));
+  for(let i=0;i<10;i++){
+    const litIn=clamp(smoother(f*10-i+1));
+    const k=mix(litIn,i===0?1:0,wrap);
+    const w=24,h=8+4*k;
+    const col=mixCol(P.hair,P.signal,clamp(k*1.15));
+    for(const dir of [-1,1]){
+      const x=cx+dir*(78+i*29);
+      G.fillStyle=col;G.fillRect(x-w/2,19-h/2,w,h);
+    }
+  }
+  label('BEAT',cx,26.2,20,P.signal,'center',3.1);
+}
+/* 钟面：60 格分钟环、12/3/6/9 时位、时分秒三针、秒扫过的橙色弧、日期窗 */
+function clockDial(st){
+  const CX=718,CY=270,R=159;
+  arc(CX,CY,R+4,0,TAU,P.deep,5);
+  arc(CX,CY,R-1,0,TAU,P.ring,1.26);
+  /* 秒针扫过的橙弧：一秒一整圈，像拖尾 */
+  const secAng=deg(st.sec*6);
+  if(st.sec>0.015){
+    G.save();G.globalAlpha*=.92;
+    arc(CX,CY,R+4,deg(-90),deg(-90)+secAng,P.signal,2.6);
+    G.restore();
+    dot(CX+(R+4)*Math.sin(secAng),CY-(R+4)*Math.cos(secAng),3.2,P.signal);
+  }
+  /* 60 格：整点为长格，秒经过处泛橙 */
+  for(let i=0;i<60;i++){
+    const hourTick=i%5===0;
+    let d=i*6-st.sec*6;d=((d+540)%360)-180;
+    const hot=.5*Math.exp(-(d*d)/(2*13*13));
+    const base=hourTick?P.ink:P.minor;
+    radial(CX,CY,deg(i*6),R,R-(hourTick?26:8),mixCol(base,P.signal,hot),
+           hourTick?3.65:1.75);
+  }
+  /* 6 点位让给日期窗，在窗上方补一条短格，免得看起来像刻度缺一格 */
+  radial(CX,CY,deg(180),R-97,R-83,P.ink,3.65);
+  /* 12 / 3 / 9（6 点位让给日期窗） */
+  for(let j=0;j<4;j++){
+    if(j===2)continue;
+    const a=deg(j*90),rr=R-50;
+    label(['12','3','6','9'][j],CX+rr*Math.sin(a),CY-rr*Math.cos(a)+8,23,P.ink,'center',.3);
+  }
+  /* 三针：先描一环底色，避免与刻度黏在一起 */
+  const hand=(angleDeg,len,w,tail,col)=>{
+    G.save();G.translate(CX,CY);G.rotate(deg(angleDeg));
+    G.fillStyle=col;G.beginPath();
+    G.moveTo(-w/2,tail);G.lineTo(-w*.20,-len*.66);G.lineTo(0,-len);
+    G.lineTo(w*.20,-len*.66);G.lineTo(w/2,tail);G.closePath();
+    /* 先描一圈底色再填充，针压在刻度/另一根针上时有一道干净的间隔，不发糊 */
+    G.strokeStyle=P.bg;G.lineWidth=1.5;G.lineJoin='round';G.stroke();
+    G.fill();
+    G.restore();
+  };
+  hand((st.h24%12+st.d.getMinutes()/60)*30,86,10,16,P.ink);
+  hand((st.d.getMinutes()+st.sec/60)*6,120,6.4,16,P.ink);
+  hand(st.sec*6,134,2.6,26,P.signal);
+  dot(CX,CY,7.5,P.bg);dot(CX,CY,5,P.ink);dot(CX,CY,2.2,P.signal);
+  /* 日期窗：占住 6 点位，两行排，避免和刻度撞 */
+  const d=st.d;
+  const wd=WD[d.getDay()];
+  label(wd,CX,CY+96,13,P.metal,'center',2.8);
+  line(CX-16,CY+104,CX+16,CY+104,P.hair,1.2);
+  label(pad2(d.getDate()),CX,CY+126,21,P.ink,'center',2.2);
+}
+function sweepBar(frac,val,now){
+  label('SWEEP',50,406,23,P.metal,'left',2.3);
+  const y=400,n=60,x0=152,x1=398;
+  const edge=Math.floor(frac*(n-1)+1e-4);
+  for(let i=0;i<n;i++){
+    const cx=x0+(x1-x0)*i/(n-1);
+    const five=i%5===0;
+    /* 未过段：浅色下 hair 对比太低，往 mid/minor 加深；每 5 根加高加宽作刻度锚点。
+       已过段加宽到近实心，和未过段拉开层次。锚点 x 152→398、y 400 不变。 */
+    const rest=theme==='light'
+      ?(five?P.minor:mixCol(P.hair,P.mid,.62))
+      :(five?mixCol(P.hair,P.minor,.55):P.hair);
+    const col=i<=edge?(i===edge?P.signal:P.ink):rest;
+    const w=i===edge?3.4:i<edge?3:five?2.8:2.3;
+    const h=five?21:15;
+    G.fillStyle=col;G.fillRect(cx-w/2,y-h/2,w,h);
+  }
+  const m=meter('sweep');
+  setMeter(m,pad2(Math.floor(val)),now);
+  rollDigits(m,470,407,22,P.ink,'right',now);
+  type('s',478,406,22,P.metal,'left',0,400,'M');
+}
+function footerSlot(i,x,key,val,unit,warn,now){
+  label(key,x,520,23,warn?P.signal:P.dim,'left',2.3);
+  const m=meter('f'+i+'-'+key);
+  setMeter(m,val,now);
+  rollDigits(m,x-4,586,48,warn?P.signal:P.ink,'left',now);
+  if(unit){
+    const w=digitWidth(m.cur,48);
+    type(unit,x+w+5,585,31,P.metal,'left',-.3,400,'M');
+  }
+}
+/* 顶栏：标示 + 页面名 + 上下文，右侧信息组由调用方给出 */
+function slashLine(x){
+  line(x,87,x+9,48,P.mid,2.2);
+}
+function header(left,ctxWord,rightFn){
+  emblem(66,60,18,P.signal);
+  label(left,101,69,27,P.ink,'left',3.3);
+  if(ctxWord){
+    slashLine(246);
+    label(ctxWord,283,69,23.3,P.signal,'left',2.3);
+  }
+  rightFn();
+}
+function sceneClock(t,now,cfg){
+  const st=clockState();
+  const eFoot=soft(t,0,.26),eBar=soft(t,.06,.34),eMain=soft(t,.18,.60),eHead=soft(t,.42,.95);
+
+  withAlpha(soft(t,0,.40),()=>beatBand(frac(st.sec)));
+
+  withAlpha(eHead,()=>header('CLOCK',cfg.zone==='utc'?'WORLD':'LOCAL',()=>{
+    /* 右侧给一个带秒的精确时刻：一秒只动一位，能直接和系统时钟对表 */
+    const h=cfg.zone==='utc'?st.utcH:st.h24;
+    const m=meter('hms');
+    setMeter(m,pad2(h)+':'+pad2(st.m)+':'+pad2(Math.floor(st.sec)),now);
+    rollDigits(m,906,78,30,P.ink,'right',now,P.mid);
+    label('TIME',690,69,23,P.signal,'right',2.5);
+    slashLine(701);
+  }));
+
+  /* 主读数：时分（四位定宽，24 小时制） */
+  withAlpha(eMain,()=>{
+    const h=cfg.zone==='utc'?st.utcH:st.h24;
+    const m=meter('hm');
+    setMeter(m,pad2(h)+':'+pad2(st.m),now);
+    rollDigits(m,35,307,150,P.ink,'left',now,P.mid);
+    const tw=label('TZ '+tzText(cfg.zone),35,352,15,P.mid,'left',3.2);
+    const bw=clockBadge(35+tw+16,352,st.sec);
+    /* 世界时页把话说清楚：这一页按 UTC 走，本机时间在页脚与这行提示里 */
+    if(cfg.zone==='utc'){
+      const off=Math.abs(TZ_HOURS);
+      label('本机 '+pad2(st.h24)+':'+pad2(st.m)+' 慢 '+(off%1?off.toFixed(1):off)+' H',
+        35+tw+16+bw+18,352,13.5,P.signal,'left',2.2);
+    }
+  });
+
+  withAlpha(eBar,()=>sweepBar(st.sec/60,st.sec,now));
+
+  withAlpha(eMain,()=>clockDial(st));
+
+  withAlpha(eFoot,()=>{
+    line(50,465,910,465,P.hair,1.6);
+    cfg.slots(st,now);
+  });
+}
+const SLOTS_LOCAL=(st,now)=>{
+  footerSlot(0,50,'UTC',pad2(st.utcH)+':'+pad2(st.m),null,false,now);
+  footerSlot(1,268,'DATE',pad2(st.d.getMonth()+1)+'.'+pad2(st.d.getDate()),null,false,now);
+  footerSlot(2,483,'WEEK',pad2(st.week),'W',false,now);
+  footerSlot(3,690,'SEC',pad2(Math.floor(st.sec)),'s',false,now);
+};
+const SLOTS_UTC=(st,now)=>{
+  footerSlot(0,50,'LOCAL',pad2(st.h24)+':'+pad2(st.m),null,false,now);
+  footerSlot(1,268,'DATE',pad2(st.d.getMonth()+1)+'.'+pad2(st.d.getDate()),null,false,now);
+  footerSlot(2,483,'WEEK',pad2(st.week),'W',false,now);
+  footerSlot(3,690,'SEC',pad2(Math.floor(st.sec)),'s',false,now);
+};
+
+/* ================================================================
+   场景三：QUANTUM 倒计时（tunnel.png）
+================================================================ */
+function topBar(t){
+  const x0=55,x1=930,y=5,h=23,n=20;
+  const step=(x1-x0)/n;
+  for(let i=0;i<n;i++){
+    const bx=x0+step*i,sk=7;
+    const pulse=.9+.1*Math.sin(t*1.6-i*.34);
+    G.save();G.globalAlpha*=pulse;
+    poly([[bx+sk,y],[bx+step-3+sk,y],[bx+step-3,y+h],[bx,y+h]],P.signal);
+    G.restore();
+  }
+}
+function streaks(t){
+  for(let i=0;i<130;i++){
+    const a=rnd(i)*TAU+.035*t;
+    const r0=148+rnd(i+11)*74;
+    const len=64+rnd(i+23)*300;
+    const wide=rnd(i+61)<.09?2.4:1.05+1.25*rnd(i+71);
+    const orange=rnd(i+31)<.13;
+    const col=orange?P.signal:mixCol(P.mid,P.ink,.3+.7*rnd(i+41));
+    const y1=300-Math.cos(a)*(r0+len);
+    if(y1>556||y1<104)continue;
+    G.save();G.globalAlpha*=(.13+.54*rnd(i+53)*rnd(i+53))*(theme==='light'?.5:1);
+    if(rnd(i+83)<.32){
+      const mid=r0+len*(.28+.36*rnd(i+97));
+      radial(480,300,a,r0,mid-9,col,wide);
+      radial(480,300,a,mid+9,r0+len,col,wide);
+    }else radial(480,300,a,r0,r0+len,col,wide);
+    G.restore();
+  }
+  /* 外环：60 格秒刻度 + 细暗环 + 两段长弧 */
+  for(let i=0;i<60;i++){
+    const a=i*(TAU/60);
+    const big=i%5===0;
+    G.save();G.globalAlpha*=(big?.55:.26+.34*rnd(i+91));
+    radial(480,300,a,210,big?220:216,big?P.metal:P.signal,big?1.8:1.2);
+    G.restore();
+  }
+  arc(480,300,204,0,TAU,mixCol(P.signal,P.bg,.66),1.2);
+  for(const seg of [[-.62,.86],[2.06,3.5]])
+    arc(480,300,233,seg[0]+.02*t,seg[1]+.02*t,mixCol(P.signal,P.bg,.46),1.3);
+}
+function chevron(x,y,dir,w,h,col,lw){
+  G.save();G.strokeStyle=col;G.lineWidth=lw;G.lineJoin='miter';G.lineCap='butt';
+  G.beginPath();G.moveTo(x,y-h/2);G.lineTo(x+dir*w,y);G.lineTo(x,y+h/2);G.stroke();
+  G.restore();
+}
+function chevrons(t){
+  const y=300,pulse=1+.035*Math.sin(t*3.1);
+  const hh=132*pulse, ww=56;
+  for(let i=0;i<3;i++){
+    const x=207-i*56;
+    G.save();G.globalAlpha*=(.95-.15*i);
+    chevron(x,y,1,ww,hh,P.signal,7);
+    chevron(960-x,y,-1,ww,hh,P.signal,7);
+    G.restore();
+  }
+}
+function sceneSession(t,now){
+  const st=clockState();
+  const el=FROZEN?BASE_T:Math.max(0,(now-START)/1000);
+  withAlpha(soft(t,0,.35),()=>topBar(t));
+  withAlpha(soft(t,.05,.45),()=>{
+    streaks(t);
+    chevrons(t);
+    /* 外圈是 60 秒表盘：底环压低，当前秒的弧用信号橙挑起来 */
+    arc(480,300,185,0,TAU,mixCol(P.signal,P.bg,.72),2.0);
+    const a0=deg(-90),a1=a0+deg(st.sec*6);
+    arc(480,300,185,a0,a1,P.signal,4.2);
+    dot(480+185*Math.sin(a1),300-185*Math.cos(a1),4.4,P.signal);
+  });
+
+  withAlpha(soft(t,.42,.95),()=>header('CHRONO',null,()=>{
+    label('SESSION',690,69,25,P.ink,'right',2.5);
+    slashLine(702);
+    label('TZ '+tzText('local'),720,69,25,P.ink,'left',2.5);
+  }));
+
+  const mm=pad2(Math.floor(el/60)),ss=pad2(Math.floor(el%60));
+  withAlpha(soft(t,.14,.52),()=>{
+    label('ELAPSED',480,218,25.5,P.metal,'center',1.8);
+    const m=meter('sess');
+    setMeter(m,mm+':'+ss,now);
+    /* advF .72：.64 时数字墨迹间只剩约 3px、冒号贴着数字，太挤；放宽后总宽约 294，仍在圆环内 */
+    rollDigits(m,480,349,95,P.ink,'center',now,P.signal,.72);
+    label('SINCE BOOT',480,406,42,P.signal,'center',1.7);
+  });
+
+  const p=clamp((st.m+st.sec/60)/60);
+  withAlpha(soft(t,0,.28),()=>{
+    label('TO HOUR',52,521,25,P.dim,'left',2.35);
+    type(pad2(60-st.m)+' min',250,524,37,P.ink,'left',-.45,500,'B',300);
+    type(Math.min(99,Math.floor(p*100))+'%',910,526,42,P.ink,'right',.3,500);
+
+    line(50,577,910,577,P.hair,1.6);
+    line(50,577,50+860*p,577,P.signal,2.1);
+    dot(50,577,6,P.signal);
+    dot(50+860*p,577,6,P.signal);
+    dot(920,577,4,P.mid);
+  });
+}
+
+/* ================================================================
+   场景三：ARRIVED 抵达（arrival.png）
+================================================================ */
+function stars(t,amount,cx,cy,count){
+  if(amount<=0||theme!=='dark')return;
+  G.save();G.globalAlpha*=amount;
+  for(let i=0;i<count;i++){
+    const scale=(.53+.67*amount)+.047*t*rnd(i+301);
+    const x=cx+(rnd(i+82)*1080-550)*scale;
+    const y=cy+(rnd(i+132)*722-360)*scale;
+    if(y<91||x<4||x>956||y>632)continue;
+    const light=soft(y,91,128)*(.32+.66*rnd(i+221));
+    const tw=.72+.28*Math.sin(t*1.7+i*2.3);
+    const big=rnd(i+17)>.93;
+    dot(x,y,big?1.7:.78,mixCol(P.bg,rnd(i+7)<.2?P.signal:P.metal,light*tw));
+  }
+  G.restore();
+}
+/* 逐字母浮现：每个字母有错开的进度 */
+function typeOn(text,x,y,cap,maxW,col,k){
+  const chars=[...String(text).toUpperCase()];
+  const gapF=cap*.128;
+  const px=cap/.71;
+  G.save();G.font='400 '+px+'px B';G.letterSpacing='0px';
+  const widths=chars.map(ch=>G.measureText(ch).width);
+  G.restore();
+  const full=widths.reduce((a,b)=>a+b,0)+gapF*(chars.length-1);
+  const fit=Math.min(1,maxW/Math.max(1,full));
+  const g=gapF*fit,wArr=widths.map(w=>w*fit);
+  let pos=x-(full*fit)/2;
+  G.save();
+  for(let i=0;i<chars.length;i++){
+    const phase=Math.abs(i-(chars.length-1)/2)/Math.max(1,chars.length/2);
+    const pr=soft(k,.26*phase,.80+.19*phase);
+    if(pr>0){
+      G.save();
+      G.globalAlpha*=pr;
+      G.translate(0,(1-pr)*cap*.12);
+      G.font='500 '+(px*fit)+'px B';G.letterSpacing='0px';
+      G.fillStyle=col;G.textBaseline='alphabetic';G.textAlign='left';
+      G.fillText(chars[i],pos,y);
+      G.restore();
+    }
+    pos+=wArr[i]+g;
+  }
+  G.restore();
+}
+function crest(x,base){return base+(x-480)*(x-480)/3200}
+function sceneArrival(t,now){
+  const grow=smoother(clamp(t/.85));
+  const settle=smoother(clamp(t/1.9));
+  const ret=1-smoother(clamp((t+.45)/1.9));   /* 地平线自下升起，1 表示还在下面 */
+  const X=480,base=287+150*ret;
+  const r=mix(187,149,grow)+7*settle;
+  const face=soft(t,.22,.80);
+
+  withAlpha(soft(t,.42,.95),()=>header('CLOCK','DATE',()=>{
+    label('TZ',628,69,25,P.metal,'left',2.5);
+    slashLine(668);
+    label(tzText('local'),686,69,25,P.ink,'left',2.5);
+  }));
+  stars(t,soft(t,.08,.62),X,base-70,300);
+
+  /* 一开始是倒计时的环，随后收成半轮 */
+  const stop=PI*soft(t,.10,.72);
+  arc(X,base,r,PI*.5+stop*.5,2.5*PI-stop*.5,mixCol(P.mid,P.signal,grow),1.67+grow*.6);
+
+  if(face>0){
+    /* 96 格刻度环：落在弧外侧，只画上半圈 */
+    G.save();G.globalAlpha*=face;
+    for(let i=0;i<96;i++){
+      const ang=i/96*TAU;
+      if(Math.cos(ang)<-.02)continue;
+      const side=i%8===0,sub=i%4===0;
+      const l=(side?12:sub?6.5:3.2)*grow;
+      radial(X,base,ang,r+9,r+9+l,side?P.ink:sub?P.metal:P.mid,side?1.9:1.3);
+    }
+    G.restore();
+
+    /* 条纹本体：视作球面纬线，切在上半圆里 */
+    G.save();
+    G.beginPath();
+    G.arc(X,base,r-6,PI,TAU);
+    G.closePath();G.clip();
+    G.globalAlpha*=face;
+    const h=r-8;
+    G.save();
+    G.rotate(0);
+    G.translate(X,base);G.rotate(-.19+.074*settle);
+    const spin=soft(t,.16,1.64);
+    for(let j=-16;j<=0;j++){
+      const dy=j*12+9*spin;
+      const z=dy/h;
+      const w=1.4+3.3*soft(-z,-.17,.84);
+      const pts=[];
+      for(let f=0;f<=52;f++){
+        const x=(2*f/52-1)*h;
+        pts.push([x,dy+15*(1-z*z)*(1-(x/h)*(x/h))]);
+      }
+      stroke(pts,P.signal,w);
+    }
+    /* 一条斜向的负空间轨道车道 */
+    G.rotate(-.05);
+    const lane=[];
+    for(let f=0;f<=72;f++){
+      const u=f/72,x=h*(2*u-1);
+      lane.push([x,-h*(.06+.40*u)+6*spin+.05*h*Math.sin(PI*u)]);
+    }
+    stroke(lane,P.bg,15.4);
+    stroke(lane,P.silver,2.4);
+    G.restore();
+    G.restore();
+  }
+
+  /* 地平线弧与刻度 */
+  const edge=soft(t,.10,.80);
+  if(edge>0){
+    G.save();G.globalAlpha*=edge;
+    const curve=[];
+    for(let j=0;j<=144;j++)curve.push([(960*j)/144,crest(960*j/144,base)]);
+    stroke(curve,P.bg,6);
+    stroke(curve,mixCol(P.signal,P.hair,ret),2.2);
+    for(let i=-48;i<=48;i++){
+      const p=i/48;
+      const k=soft(edge,.25*Math.abs(p),.63+.34*Math.abs(p))*(1-ret);
+      if(k<=0)continue;
+      const px=480+459*p,ang=(px-480)/1600;
+      const len=(i%12===0?19:i%4===0?10:5)*k;
+      const hot=bell(Math.abs(p)-Math.min(1,1.42*clamp(t/2.6-.51)),.165);
+      line(px-ang*7,crest(px,base)+7,px-ang*(7+len),crest(px,base)+7+len,
+           mixCol(i%4===0?P.ink:P.mid,P.signal,hot),i%4===0?2.25:1.38);
+    }
+    /* 在弧上巡行的标记点 */
+    const q=soft(t,.5,2.4),qx=101+q*736;
+    dot(qx,crest(qx,base),8,P.bg);dot(qx,crest(qx,base),4.3,P.ink);
+    G.restore();
+  }
+
+  /* 大字与小注：月份作主字，下面一行是全日期 */
+  const st2=clockState();
+  const MONTHS=['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST','SEPTEMBER','OCTOBER','NOVEMBER','DECEMBER'];
+  typeOn(MONTHS[st2.d.getMonth()],480,466,97,800,P.ink,soft(t,.55,1.5));
+  const subK=soft(t,.85,1.55);
+  if(subK>0){
+    G.save();G.globalAlpha*=subK;
+    const dy=11*(1-subK);
+    const wd=WD[st2.d.getDay()];
+    const line2=wd+' '+pad2(st2.d.getDate())+' · '+st2.d.getFullYear();
+    const w=type(line2,480,540+dy,23,P.metal,'center',2.9,600)*.5;
+    for(const d of [-1,1]){
+      const x=480+(w+5)*d;
+      line(x,536+dy,x+d*26,536+dy,P.mid,1.5);
+      dot(x+d*33,536+dy,3.1,P.signal);
+    }
+    G.restore();
+  }
+}
+
+/* ================================================================
+   导演：状态、转场、主循环
+================================================================ */
+const SCENES={
+  local:{title:'时钟',   dur:9,  draw:(t,now)=>sceneClock(t,now,{zone:'local',slots:SLOTS_LOCAL})},
+  utc:{title:'世界时',   dur:8,  draw:(t,now)=>sceneClock(t,now,{zone:'utc',slots:SLOTS_UTC})},
+  session:{title:'计时',  dur:9, draw:(t,now)=>sceneSession(t,now)},
+  date:{title:'日期',     dur:9,  draw:(t,now)=>sceneArrival(t,now)}
+};
+/* 四个场景都在轮播里，世界时也照常可选（按 2 或 ?scenes= 自定义顺序）；
+   世界时页的标题写 WORLD、时区写 +00:00，并标出与本机的差，免得被当成走错的时钟 */
+const ORDER=(params.get('scenes')||'local,utc,session,date').split(',')
+  .map(s=>s.trim()).filter(id=>SCENES[id]);
+if(!ORDER.length)ORDER.push('local');
+/* 默认不自动切换场景：点「场景」按钮、按 N 或数字键 1–4 才换；?auto=1 才恢复自动轮播 */
+const AUTO=params.get('auto')==='1';
+const FORCED=params.get('scene');
+let curId=FORCED&&SCENES[FORCED]?FORCED:ORDER[0];
+let curT0=performance.now();
+const TRANS_MS=1150;
+let trans=null;   /* {fromId,fromT0,toId,t0} */
+let paused=false;
+let pausedAt=0;
+
+/* 双缓冲，用于曲线擦除转场 */
+function bufferOf(){
+  const c=document.createElement('canvas');c.width=1920;c.height=1280;
+  return c;
+}
+const bufA=bufferOf(),bufB=bufferOf();
+const gA=bufA.getContext('2d'),gB=bufB.getContext('2d');
+
+function renderInto(sceneId,age,now,target){
+  G=target;G.setTransform(S,0,0,S,0,0);G.globalAlpha=1;
+  G.fillStyle=P.bg;G.fillRect(0,0,W,H);
+  SCENES[sceneId].draw(age,now);
+  G=mctx;
+}
+/* 从下往上推的曲面擦除：下方是新场景，上方是旧场景 */
+function wipe(p){
+  const yAt=x=>{
+    const mid=mix(H+90,-90,p);
+    return mid+Math.sin(p*PI)*(((x-480)*(x-480))/2740-43);
+  };
+  G=mctx;G.setTransform(1,0,0,1,0,0);G.globalAlpha=1;
+  /* 旧场景：曲线上方 */
+  G.save();
+  G.beginPath();G.moveTo(0,0);G.lineTo(1920,0);
+  for(let x=960;x>=0;x-=8)G.lineTo(x*S,yAt(x)*S);
+  G.closePath();G.clip();
+  G.drawImage(bufA,0,0);
+  G.restore();
+  /* 新场景：曲线下方 */
+  G.save();
+  G.beginPath();G.moveTo(0,1280);G.lineTo(1920,1280);
+  for(let x=960;x>=0;x-=8)G.lineTo(x*S,yAt(x)*S);
+  G.closePath();G.clip();
+  G.drawImage(bufB,0,0);
+  G.restore();
+  /* 曲线本身 */
+  if(p>0&&p<1){
+    G.setTransform(S,0,0,S,0,0);
+    G.save();G.globalAlpha*=Math.sin(PI*p);
+    const pts=[];
+    for(let x=0;x<=960;x+=8)pts.push([x,yAt(x)]);
+    stroke(pts,P.bg,9);
+    stroke(pts,P.signal,2.2);
+    G.restore();
+  }
+  G=mctx;
+}
+function go(id){
+  if(id===curId&&!trans)return;
+  if(FROZEN&&!LIVE_ONLY)return;
+  const now=performance.now();
+  trans={fromId:curId,fromT0:curT0,toId:id,t0:now};
+  curId=id;curT0=now;
+}
+
+let lastDraw=0;
+function drawFrame(now){
+  const frozen=FROZEN&&!LIVE_ONLY;
+  const ageOf=(id,t0)=>frozen?BASE_T:(now-t0)/1000;
+  if(trans){
+    const p=clamp((now-trans.t0)/TRANS_MS);
+    renderInto(trans.fromId,ageOf(trans.fromId,trans.fromT0),now,gA);
+    renderInto(trans.toId,ageOf(trans.toId,trans.t0),now,gB);
+    wipe(p);
+    if(p>=1)trans=null;
+  }else{
+    renderInto(curId,ageOf(curId,curT0),now,mctx);
+  }
+  lastDraw=now;
+}
+let rafOn=false;
+function loop(){
+  if(rafOn||paused)return;
+  rafOn=true;requestAnimationFrame(tick);
+}
+function tick(now){
+  rafOn=false;
+  if(paused)return;
+  if(trans===null&&AUTO&&!FORCED){
+    const age=(now-curT0)/1000;
+    if(age>SCENES[curId].dur){
+      const nx=ORDER[(ORDER.indexOf(curId)+1)%ORDER.length];
+      trans={fromId:curId,fromT0:curT0,toId:nx,t0:now};
+      curId=nx;curT0=now;
+    }
+  }
+  drawFrame(now);
+  loop();
+}
+/* 兜底：窗口被最小化/切到后台时浏览器会掐掉 rAF，或者按了空格暂停后循环停转，
+   时钟不能跟着停——每 500ms 检查一次，落后就补一帧，循环断了就拉起来 */
+setInterval(()=>{
+  if(PINNED())return;
+  const p=performance.now();
+  if(paused){drawFrame(p);return;}
+  if(p-lastDraw>600)loop();
+},500);
+document.addEventListener('visibilitychange',()=>{
+  if(PINNED()||document.hidden)return;
+  drawFrame(performance.now());loop();
+});
+window.addEventListener('focus',()=>{
+  if(PINNED())return;
+  drawFrame(performance.now());loop();
+});
+function redrawStatic(){
+  /* 冻结模式下改主题/场景需要重画一帧 */
+  drawFrame(performance.now());
+  updateUI();
+}
+
+/* ---------- 主题 / 交互 ---------- */
+function applyTheme(name){
+  theme=name==='light'?'light':'dark';
+  P=PALETTES[theme];
+  document.documentElement.dataset.theme=theme;
+  btnTheme.textContent=theme==='dark'?'浅色模式':'深色模式';
+  btnTheme.style.borderColor=P.hair;
+  btnTheme.style.color=P.metal;
+  btnNext.style.borderColor=P.hair;
+  btnNext.style.color=P.metal;
+}
+function updateUI(){
+  const i=ORDER.indexOf(curId);
+  btnNext.textContent=(i>=0?'场景 '+(i+1)+'/'+ORDER.length+' · ':'')+SCENES[curId].title;
+}
+/* ---------- 控制面板：默认藏起来，按键或把手势叫出来 ---------- */
+function fitUI(){
+  /* 面板跟着画板一起缩放，小窗口下也不会压到页脚的数字 */
+  const k=(stage.clientWidth||960)/960;
+  uiBox.style.setProperty('--k',k.toFixed(3));
+}
+addEventListener('resize',fitUI);
+fitUI();
+let uiTimer=0,uiLatch=false;
+function showUI(ms){
+  uiBox.classList.add('show');
+  clearTimeout(uiTimer);
+  if(!uiLatch&&ms)uiTimer=setTimeout(()=>{if(!uiLatch)uiBox.classList.remove('show')},ms);
+}
+function hideUI(){uiBox.classList.remove('show');clearTimeout(uiTimer)}
+/* 鼠标一动就露出来，停手 2.6 秒自动收起；H 键常显/常隐，Esc 收起 */
+if(!NOUI){
+  addEventListener('mousemove',()=>{if(!uiLatch)showUI(2600)});
+  addEventListener('pointerdown',()=>{if(!uiLatch)showUI(2600)});
+  uiBox.addEventListener('mouseenter',()=>{clearTimeout(uiTimer);uiBox.classList.add('show')});
+  uiBox.addEventListener('mouseleave',()=>{if(!uiLatch)showUI(1400)});
+  setTimeout(()=>showUI(1800),600);   /* 进来先露一次，让人知道有面板 */
+}
+
+applyTheme(params.get('theme')||'dark');
+updateUI();
+btnTheme.addEventListener('click',()=>{
+  applyTheme(theme==='dark'?'light':'dark');
+  if(FROZEN)redrawStatic();
+});
+btnNext.addEventListener('click',()=>{
+  const nx=ORDER[(ORDER.indexOf(curId)+1)%ORDER.length];
+  go(nx);updateUI();
+  if(FROZEN)redrawStatic();
+});
+window.addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(k==='l'){btnTheme.click();return}
+  if(k==='n'){btnNext.click();return}
+  if(k==='h'){/* 面板常显/常隐 */
+    uiLatch=!uiLatch;
+    if(uiLatch)showUI(0);else hideUI();
+    e.preventDefault();return
+  }
+  if(k==='escape'){uiLatch=false;hideUI();return}
+  if(k==='f'){/* 回到实时：丢掉地址里残留的 now / freeze 参数 */
+    location.replace(location.pathname+(theme==='light'?'?theme=light':''));
+    e.preventDefault();return
+  }
+  if(k===' '){paused=!paused;if(!paused)loop();else drawFrame(performance.now());e.preventDefault();return}
+  const n=parseInt(e.key,10);
+  if(n>=1&&n<=ORDER.length){go(ORDER[n-1]);updateUI();if(FROZEN)redrawStatic()}
+});
+
+const START=performance.now();
+Promise.all([
+  document.fonts.load('400 100px B'),
+  document.fonts.load('500 100px B'),
+  document.fonts.load('600 30px B'),
+  document.fonts.load('400 30px M')
+]).catch(()=>{}).then(()=>{
+  if(FROZEN)redrawStatic();else loop();
+});
+})();
+</script>
+</body>
+</html>
