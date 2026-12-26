@@ -115,13 +115,6 @@ node smoke.mjs                                   # 冒烟测试，末行应为 S
 - 画板固定 960×640 横版，竖屏手机会整体缩小，没有专门的竖排布局。
 - 计时页 `TO HOUR` 是按当前小时算的进度，不是可设定的倒计时，也没有闹铃。
 
-## 发布到 GitHub Pages
-
-1. 仓库 → **Settings → Pages**；
-2. **Source** 选 `Deploy from a branch`，分支 `main`、目录 `/ (root)`，保存；
-3. 一分钟后访问 `https://<你的用户名>.github.io/lumen-clock/`。
-
-不需要构建步骤——`index.html` 已经在仓库里，字体也内嵌了。
 
 ## 许可
 
